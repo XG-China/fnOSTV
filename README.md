@@ -24,6 +24,16 @@
 - 播放器：底部工具栏（播放类型 / 倍速 / 画面 / 清晰度），上键可用遥控器聚焦
 - 播放信息：播放类型、解码方式、片源、分辨率、格式/通道、进度、状态、缓冲（全中文）
 
+### 界面预览
+
+| 首页 | 剧集页 |
+| --- | --- |
+| ![首页](docs/screenshots/home.png) | ![剧集页](docs/screenshots/series.png) |
+
+| 播放器（HUD） | 播放信息面板 |
+| --- | --- |
+| ![播放器](docs/screenshots/player.png) | ![播放信息](docs/screenshots/player-info.png) |
+
 ---
 
 ## 功能一览
