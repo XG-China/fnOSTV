@@ -1,5 +1,7 @@
 package com.fnostv.android4.net;
 
+import com.fnostv.android4.util.EpisodeNumbers;
+
 import org.json.JSONObject;
 
 public final class FnosFileEntry {
@@ -293,6 +295,24 @@ public final class FnosFileEntry {
 
     public int episodeNumber() {
         return episodeNumber;
+    }
+
+    /** 排序用集号：优先服务端字段，缺失时从标题解析（第 N 集 / EP N / S01E02）。 */
+    public int effectiveEpisodeNumber() {
+        if (episodeNumber > 0) {
+            return episodeNumber;
+        }
+        int parsed = EpisodeNumbers.parseEpisode(name);
+        return parsed > 0 ? parsed : episodeNumber;
+    }
+
+    /** 排序用季号：优先服务端字段，缺失时从标题解析（第 N 季 / Season N）。 */
+    public int effectiveSeasonNumber() {
+        if (seasonNumber > 0) {
+            return seasonNumber;
+        }
+        int parsed = EpisodeNumbers.parseSeason(name);
+        return parsed > 0 ? parsed : seasonNumber;
     }
 
     /** 网页端季号文案：第 N 季 / 未知季。 */

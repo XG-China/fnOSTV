@@ -129,6 +129,9 @@ public final class MainActivity extends Activity implements RemoteActions, Nativ
     private List<FnosFileEntry> playbackQueue = new ArrayList<FnosFileEntry>();
     /** 当前季页的完整剧集列表（用来做自动连播）。 */
     private List<FnosFileEntry> currentSeasonEpisodes = new ArrayList<FnosFileEntry>();
+    /** 当前季的 guid 与整部剧的季列表（按季号升序），用于跨季自动连播。 */
+    private String currentSeasonGuid = "";
+    private List<FnosFileEntry> currentSeriesSeasons = new ArrayList<FnosFileEntry>();
     /** QUEUE_NONE / QUEUE_EPISODES / QUEUE_DIRECTORY。 */
     private static final int QUEUE_NONE = 0;
     private static final int QUEUE_EPISODES = 1;
@@ -969,9 +972,68 @@ public final class MainActivity extends Activity implements RemoteActions, Nativ
         if (episode == null) {
             return;
         }
-        // 用整季剧集列表做连播队列，播完自动下一集
-        setPlaybackQueue(currentSeasonEpisodes, QUEUE_EPISODES);
-        resolveAndPlaySources(episode);
+        // 用整季剧集列表做连播队列，播完自动下一集；队列缺失时先按季 guid 加载
+        playEpisodeEntry(episode);
+    }
+
+    /** 播放一集：确保当前季的完整有序列表已经装载，自动连播才不会在播完后退出。 */
+    private void playEpisodeEntry(final FnosFileEntry episode) {
+        if (episode == null) {
+            return;
+        }
+        if (containsEntry(currentSeasonEpisodes, episode)) {
+            setPlaybackQueue(currentSeasonEpisodes, QUEUE_EPISODES);
+            resolveAndPlaySources(episode);
+            return;
+        }
+        if (containsEntry(playbackQueue, episode)) {
+            resolveAndPlaySources(episode);
+            return;
+        }
+        final String seasonGuid = episode.parentGuid == null ? "" : episode.parentGuid.trim();
+        if (seasonGuid.length() == 0) {
+            resolveAndPlaySources(episode);
+            return;
+        }
+        showStatus("正在加载剧集列表...");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                List<FnosFileEntry> eps = new ArrayList<FnosFileEntry>();
+                List<FnosFileEntry> seasons = new ArrayList<FnosFileEntry>();
+                try {
+                    FnosRestClient client = newRestClient();
+                    eps = sortedByEpisode(client.episodeItems(seasonGuid).entries);
+                    try {
+                        MediaSeriesHeader header = client.seriesHeader(seasonGuid);
+                        if (header.tvGuid != null && header.tvGuid.length() > 0) {
+                            seasons = sortedBySeason(client.seasonItems(header.tvGuid).entries);
+                        }
+                    } catch (Exception ex) {
+                        Logger.w("Episode season list failed: " + ex.getMessage());
+                    }
+                } catch (Exception ex) {
+                    Logger.w("Episode queue load failed: " + ex.getMessage());
+                }
+                final List<FnosFileEntry> loaded = eps;
+                final List<FnosFileEntry> loadedSeasons = seasons;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        statusOverlay.hide();
+                        if (loaded.size() > 0) {
+                            currentSeasonEpisodes = loaded;
+                            currentSeasonGuid = seasonGuid;
+                            setPlaybackQueue(loaded, QUEUE_EPISODES);
+                        }
+                        if (loadedSeasons.size() > 0) {
+                            currentSeriesSeasons = loadedSeasons;
+                        }
+                        resolveAndPlaySources(episode);
+                    }
+                });
+            }
+        }, "fnos-episode-queue").start();
     }
 
     @Override
@@ -1081,8 +1143,11 @@ public final class MainActivity extends Activity implements RemoteActions, Nativ
             String backdrop = resumeEntry != null && resumeEntry.posterPath.length() > 0
                     ? resumeEntry.posterPath : "";
             if (result.episodes) {
-                currentSeasonEpisodes = new ArrayList<FnosFileEntry>(result.list.entries);
-                nativeSeriesView.showEpisodes(title, result.seriesHeader, result.list.entries,
+                currentSeasonEpisodes = sortedByEpisode(result.list.entries);
+                currentSeasonGuid = result.currentSeasonGuid == null ? "" : result.currentSeasonGuid;
+                currentSeriesSeasons = result.seasons == null ? new ArrayList<FnosFileEntry>()
+                        : new ArrayList<FnosFileEntry>(result.seasons);
+                nativeSeriesView.showEpisodes(title, result.seriesHeader, currentSeasonEpisodes,
                         result.seasons, result.currentSeasonGuid, focusEpisode);
             } else {
                 nativeSeriesView.showSeasons(title, result.seriesHeader, result.list.entries,
@@ -1280,6 +1345,14 @@ public final class MainActivity extends Activity implements RemoteActions, Nativ
         if (state == null || state.entry == null) {
             return;
         }
+        // 单集详情页直接播放时，也先把所属季的剧集队列装好，否则播完无法自动下一集
+        if (mediaTypeContains(state.entry, "episode")
+                && !containsEntry(currentSeasonEpisodes, state.entry)
+                && !containsEntry(playbackQueue, state.entry)) {
+            mediaDetailView.hide();
+            playEpisodeEntry(state.entry);
+            return;
+        }
         long startMs = state.hasProgress() ? state.positionSeconds * 1000L : 0L;
         List<FnosPlaybackSource> sources = state.sourcesForPlayback();
         // 详情页一打开就会预解析播放源（其中可能包含服务器转码会话）；
@@ -1419,6 +1492,10 @@ public final class MainActivity extends Activity implements RemoteActions, Nativ
         if (entry == null) {
             return;
         }
+        if (mediaTypeContains(entry, "episode")) {
+            playEpisodeEntry(entry);
+            return;
+        }
         resolveAndPlaySources(entry);
     }
 
@@ -1432,13 +1509,158 @@ public final class MainActivity extends Activity implements RemoteActions, Nativ
         lastFinishedAtMs = now;
         FnosFileEntry next = nextPlaybackEntry(entry);
         Logger.w("auto next: " + (entry == null ? "null" : entry.name)
-                + " -> " + (next == null ? "end" : next.name));
+                + " -> " + (next == null ? "end" : next.name)
+                + " | queue=" + playbackQueue.size()
+                + " season=" + currentSeasonEpisodes.size()
+                + " seasons=" + currentSeriesSeasons.size()
+                + " inQueue=" + containsEntry(playbackQueue, entry)
+                + " inSeason=" + containsEntry(currentSeasonEpisodes, entry)
+                + " ep=" + normalizedEpisode(entry));
         if (next != null) {
             nativeVideoPlayerView.showHintPublic("正在播放下一集：" + next.name);
             // 自动连播必须从片头开始，否则会沿用该集上次的进度（常常就在片尾）→ 一集接一集"秒播完"
             resolveAndPlaySources(next, true);
             return;
         }
+        // 当前季播完：如果还有下一季，自动播放下一季第 1 集
+        if (tryRecoverNextEpisode(entry)) {
+            return;
+        }
+        if (tryPlayNextSeason(entry)) {
+            return;
+        }
+        finishPlaybackNoNext();
+    }
+
+    /**
+     * 队列丢失/不完整时的兜底：按当前集的季 guid 重新拉整季列表，找到下一集就播；
+     * 没有下一集再尝试下一季，最后才退出。
+     */
+    private boolean tryRecoverNextEpisode(final FnosFileEntry entry) {
+        if (entry == null || !mediaTypeContains(entry, "episode")) {
+            return false;
+        }
+        final String seasonGuid = entry.parentGuid == null ? "" : entry.parentGuid.trim();
+        if (seasonGuid.length() == 0) {
+            return false;
+        }
+        showStatus("正在准备下一集...");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                List<FnosFileEntry> eps = new ArrayList<FnosFileEntry>();
+                List<FnosFileEntry> seasons = new ArrayList<FnosFileEntry>();
+                try {
+                    FnosRestClient client = newRestClient();
+                    eps = sortedByEpisode(client.episodeItems(seasonGuid).entries);
+                    try {
+                        MediaSeriesHeader header = client.seriesHeader(seasonGuid);
+                        if (header.tvGuid != null && header.tvGuid.length() > 0) {
+                            seasons = sortedBySeason(client.seasonItems(header.tvGuid).entries);
+                        }
+                    } catch (Exception ex) {
+                        Logger.w("Recover seasons failed: " + ex.getMessage());
+                    }
+                } catch (Exception ex) {
+                    Logger.w("Recover episode list failed: " + ex.getMessage());
+                }
+                final List<FnosFileEntry> loadedEps = eps;
+                final List<FnosFileEntry> loadedSeasons = seasons;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        statusOverlay.hide();
+                        if (loadedEps.size() > 0) {
+                            currentSeasonEpisodes = loadedEps;
+                            currentSeasonGuid = seasonGuid;
+                            setPlaybackQueue(loadedEps, QUEUE_EPISODES);
+                            if (loadedSeasons.size() > 0) {
+                                currentSeriesSeasons = loadedSeasons;
+                            }
+                            FnosFileEntry next = nextPlaybackEntry(entry);
+                            if (next != null) {
+                                nativeVideoPlayerView.showHintPublic("正在播放下一集：" + next.name);
+                                resolveAndPlaySources(next, true);
+                                return;
+                            }
+                            if (tryPlayNextSeason(entry)) {
+                                return;
+                            }
+                        }
+                        finishPlaybackNoNext();
+                    }
+                });
+            }
+        }, "fnos-recover-next").start();
+        return true;
+    }
+
+    /** 正在播放的剧集所属季播完后，自动切到下一季第 1 集。 */
+    private boolean tryPlayNextSeason(final FnosFileEntry entry) {
+        if (entry == null || !mediaTypeContains(entry, "episode")) {
+            return false;
+        }
+        if (currentSeriesSeasons == null || currentSeriesSeasons.size() < 2) {
+            return false;
+        }
+        String seasonGuid = currentSeasonGuid.length() > 0 ? currentSeasonGuid
+                : (entry.parentGuid == null ? "" : entry.parentGuid);
+        int index = -1;
+        for (int i = 0; i < currentSeriesSeasons.size(); i++) {
+            FnosFileEntry season = currentSeriesSeasons.get(i);
+            if (season != null && season.path.equals(seasonGuid)) {
+                index = i;
+                break;
+            }
+        }
+        if (index < 0 || index + 1 >= currentSeriesSeasons.size()) {
+            return false;
+        }
+        final FnosFileEntry nextSeason = currentSeriesSeasons.get(index + 1);
+        if (nextSeason == null || nextSeason.path.length() == 0) {
+            return false;
+        }
+        showStatus("正在加载下一季...");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                List<FnosFileEntry> eps = new ArrayList<FnosFileEntry>();
+                try {
+                    eps = sortedByEpisode(newRestClient().episodeItems(nextSeason.path).entries);
+                } catch (Exception ex) {
+                    Logger.w("Next season episodes failed: " + ex.getMessage());
+                }
+                final List<FnosFileEntry> loaded = eps;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        statusOverlay.hide();
+                        FnosFileEntry first = null;
+                        for (int i = 0; i < loaded.size(); i++) {
+                            if (isPlayableEntry(loaded.get(i))) {
+                                first = loaded.get(i);
+                                break;
+                            }
+                        }
+                        if (first == null) {
+                            nativeVideoPlayerView.hide();
+                            stopTranscodeKeepAlive();
+                            return;
+                        }
+                        currentSeasonEpisodes = loaded;
+                        currentSeasonGuid = nextSeason.path;
+                        setPlaybackQueue(loaded, QUEUE_EPISODES);
+                        nativeVideoPlayerView.showHintPublic("正在播放下一季：" + nextSeason.seasonLabel());
+                        resolveAndPlaySources(first, true);
+                    }
+                });
+            }
+        }, "fnos-next-season").start();
+        return true;
+    }
+
+    /** 结束播放（没有下一集/下一季时）。 */
+    private void finishPlaybackNoNext() {
         nativeVideoPlayerView.hide();
         stopTranscodeKeepAlive();
         if (nativeSeriesView != null && nativeSeriesView.isVisible()) {
@@ -1501,8 +1723,11 @@ public final class MainActivity extends Activity implements RemoteActions, Nativ
         if (entry == null || !AppPrefs.bool(this, AppPrefs.KEY_AUTO_NEXT, true)) {
             return null;
         }
-        // 优先用连播队列；队列为空时退回当前季的完整列表（例如从「继续观看」直接进播放）
+        // 优先用连播队列；队列里找不到就退回当前季的完整列表
         List<FnosFileEntry> queue = playbackQueue.size() > 0 ? playbackQueue : currentSeasonEpisodes;
+        if (!containsEntry(queue, entry) && containsEntry(currentSeasonEpisodes, entry)) {
+            queue = currentSeasonEpisodes;
+        }
         if (queue.isEmpty()) {
             return null;
         }
@@ -1519,19 +1744,41 @@ public final class MainActivity extends Activity implements RemoteActions, Nativ
         int current = normalizedEpisode(entry);
         if (current > 0) {
             FnosFileEntry best = null;
-            for (int i = 0; i < currentSeasonEpisodes.size(); i++) {
-                FnosFileEntry candidate = currentSeasonEpisodes.get(i);
-                if (!isPlayableEntry(candidate) || sameEntry(candidate, entry)) {
-                    continue;
-                }
-                int number = normalizedEpisode(candidate);
-                if (number > current && (best == null || number < normalizedEpisode(best))) {
-                    best = candidate;
-                }
-            }
+            best = findNextByEpisode(queue, entry, current, best);
+            best = findNextByEpisode(currentSeasonEpisodes, entry, current, best);
             return best;
         }
         return null;
+    }
+
+    private FnosFileEntry findNextByEpisode(List<FnosFileEntry> entries, FnosFileEntry entry,
+                                            int current, FnosFileEntry best) {
+        if (entries == null) {
+            return best;
+        }
+        for (int i = 0; i < entries.size(); i++) {
+            FnosFileEntry candidate = entries.get(i);
+            if (!isPlayableEntry(candidate) || sameEntry(candidate, entry)) {
+                continue;
+            }
+            int number = normalizedEpisode(candidate);
+            if (number > current && (best == null || number < normalizedEpisode(best))) {
+                best = candidate;
+            }
+        }
+        return best;
+    }
+
+    private static boolean containsEntry(List<FnosFileEntry> entries, FnosFileEntry entry) {
+        if (entries == null || entry == null) {
+            return false;
+        }
+        for (int i = 0; i < entries.size(); i++) {
+            if (sameEntry(entries.get(i), entry)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private int indexOfEntry(List<FnosFileEntry> queue, FnosFileEntry entry) {
@@ -1559,7 +1806,7 @@ public final class MainActivity extends Activity implements RemoteActions, Nativ
     }
 
     private static int normalizedEpisode(FnosFileEntry entry) {
-        return entry == null ? -1 : entry.episodeNumber();
+        return entry == null ? -1 : entry.effectiveEpisodeNumber();
     }
 
     @Override
@@ -2045,15 +2292,15 @@ public final class MainActivity extends Activity implements RemoteActions, Nativ
         return new ArrayList<FnosFileEntry>();
     }
 
-    /** 剧集按集号升序，未知集（-1）排最后。 */
+    /** 剧集按集号升序（服务端没填集号时从标题解析），未知集排最后。 */
     private static List<FnosFileEntry> sortedByEpisode(List<FnosFileEntry> entries) {
         List<FnosFileEntry> values = entries == null
                 ? new ArrayList<FnosFileEntry>() : new ArrayList<FnosFileEntry>(entries);
         Collections.sort(values, new Comparator<FnosFileEntry>() {
             @Override
             public int compare(FnosFileEntry left, FnosFileEntry right) {
-                int leftEpisode = left == null ? Integer.MAX_VALUE : normalized(left.episodeNumber());
-                int rightEpisode = right == null ? Integer.MAX_VALUE : normalized(right.episodeNumber());
+                int leftEpisode = left == null ? Integer.MAX_VALUE : normalized(left.effectiveEpisodeNumber());
+                int rightEpisode = right == null ? Integer.MAX_VALUE : normalized(right.effectiveEpisodeNumber());
                 if (leftEpisode != rightEpisode) {
                     return leftEpisode < rightEpisode ? -1 : 1;
                 }
@@ -2065,15 +2312,15 @@ public final class MainActivity extends Activity implements RemoteActions, Nativ
         return values;
     }
 
-    /** 季按季号升序，未知季（-1）排最后。 */
+    /** 季按季号升序（服务端没填季号时从标题解析），未知季排最后。 */
     private static List<FnosFileEntry> sortedBySeason(List<FnosFileEntry> entries) {
         List<FnosFileEntry> values = entries == null
                 ? new ArrayList<FnosFileEntry>() : new ArrayList<FnosFileEntry>(entries);
         Collections.sort(values, new Comparator<FnosFileEntry>() {
             @Override
             public int compare(FnosFileEntry left, FnosFileEntry right) {
-                int leftSeason = left == null ? Integer.MAX_VALUE : normalized(left.seasonNumber());
-                int rightSeason = right == null ? Integer.MAX_VALUE : normalized(right.seasonNumber());
+                int leftSeason = left == null ? Integer.MAX_VALUE : normalized(left.effectiveSeasonNumber());
+                int rightSeason = right == null ? Integer.MAX_VALUE : normalized(right.effectiveSeasonNumber());
                 if (leftSeason != rightSeason) {
                     return leftSeason < rightSeason ? -1 : 1;
                 }
@@ -2085,9 +2332,9 @@ public final class MainActivity extends Activity implements RemoteActions, Nativ
         return values;
     }
 
-    /** -1（未知）视作最大，排在最后。 */
+    /** <=0（未知）视作最大，排到最后。 */
     private static int normalized(int number) {
-        return number < 0 ? Integer.MAX_VALUE : number;
+        return number <= 0 ? Integer.MAX_VALUE : number;
     }
 
     private MediaCenterGateway newMediaCenterGateway() {
