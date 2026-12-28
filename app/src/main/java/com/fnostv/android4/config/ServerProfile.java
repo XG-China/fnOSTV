@@ -4,6 +4,9 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 public final class ServerProfile {
+    /** fnOS 网页/影视服务默认 HTTP 端口；用户只填 IP 时自动补全。 */
+    private static final String DEFAULT_HTTP_PORT = "5666";
+
     public final int schemaVersion;
     public final String baseUrl;
     public final String username;
@@ -18,8 +21,8 @@ public final class ServerProfile {
     private ServerProfile(int schemaVersion, String baseUrl, String username, String password, boolean autoLogin, boolean trustSslErrors) {
         this.schemaVersion = schemaVersion;
         this.baseUrl = normalizeBaseUrl(baseUrl);
-        this.username = username == null ? "" : username.trim();
-        this.password = password == null ? "" : password;
+        this.username = normalizeText(username).trim();
+        this.password = normalizeText(password);
         this.autoLogin = autoLogin;
         this.trustSslErrors = trustSslErrors;
     }
@@ -72,11 +75,30 @@ public final class ServerProfile {
         return new ServerProfile("", "", "", true, false);
     }
 
-    private static String normalizeBaseUrl(String raw) {
-        if (raw == null) {
+    /**
+     * 电视端中文输入法容易打出全角字符（例如全角 ＠、全角冒号），
+     * 服务端会把全角符号当成不同密码/地址而拒绝，这里统一转成半角。
+     */
+    public static String normalizeText(String value) {
+        if (value == null) {
             return "";
         }
-        String url = raw.trim();
+        StringBuilder builder = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c == '\u3000') {
+                builder.append(' ');
+            } else if (c >= '\uFF01' && c <= '\uFF5E') {
+                builder.append((char) (c - 0xFEE0));
+            } else {
+                builder.append(c);
+            }
+        }
+        return builder.toString();
+    }
+
+    private static String normalizeBaseUrl(String raw) {
+        String url = normalizeText(raw).trim();
         if (url.length() == 0) {
             return "";
         }
@@ -88,7 +110,36 @@ public final class ServerProfile {
         } else {
             url = "http://" + stripSlashes(url);
         }
+        // 只填了 IP/域名 没写端口时补 fnOS 默认 5666，避免连到 80 端口返回 501。
+        if (url.startsWith("http://")) {
+            url = applyDefaultHttpPort(url);
+        }
         return url;
+    }
+
+    private static String applyDefaultHttpPort(String url) {
+        String rest = url.substring("http://".length());
+        int end = rest.length();
+        for (int i = 0; i < rest.length(); i++) {
+            char c = rest.charAt(i);
+            if (c == '/' || c == '?' || c == '#') {
+                end = i;
+                break;
+            }
+        }
+        String authority = rest.substring(0, end);
+        if (authority.length() == 0 || hasPort(authority)) {
+            return url;
+        }
+        return "http://" + authority + ":" + DEFAULT_HTTP_PORT + rest.substring(end);
+    }
+
+    private static boolean hasPort(String authority) {
+        if (authority.startsWith("[")) {
+            int close = authority.indexOf(']');
+            return close >= 0 && close + 1 < authority.length() && authority.charAt(close + 1) == ':';
+        }
+        return authority.indexOf(':') >= 0;
     }
 
     private static String stripSlashes(String value) {

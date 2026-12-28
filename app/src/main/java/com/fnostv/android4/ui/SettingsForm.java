@@ -93,7 +93,7 @@ public final class SettingsForm {
         }
 
         // ── 表单 ───────────────────────────────────────────────
-        urlInput = input("服务器地址，如 192.168.1.100:5666", false);
+        urlInput = input("服务器地址（默认端口 5666，如 192.168.1.100:5666）", false);
         urlInput.setText(profile.hostPort());
         urlInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         panel.addView(urlInput, rowParams(0, 4));

@@ -46,6 +46,7 @@ public final class FnosRestClient {
     /** 实际使用的媒体 API 前缀（不同 fnOS 版本 v1 / v2 只有一个可用）。 */
     private String apiBase = API_V1;
     private boolean apiBaseDetected;
+    private String lastLoginError = "";
     private static final String SIGN_SALT = "NDzZTVxnRKP8Z0jXg1VAMonaG8akvh";
     private static final String SIGN_API_KEY = "16CCEB3D-AB42-077D-36A1-F355324E4237";
     private static final String CLIENT_NAME = "web";
@@ -1799,16 +1800,24 @@ public final class FnosRestClient {
      * 部分 fnOS 版本会拒绝 RPC 登录（例如 131072），但 REST 是通的，此时仍可使用媒体库/播放。
      */
     public boolean tryRestLogin() {
+        lastLoginError = "";
         try {
             ensureToken();
             return token != null && token.length() > 0;
         } catch (FnosRpcException ex) {
-            Logger.w("REST login failed: " + ex.getMessage());
+            lastLoginError = ex.getMessage() == null ? "" : ex.getMessage();
+            Logger.w("REST login failed: " + lastLoginError);
             return false;
         } catch (RuntimeException ex) {
-            Logger.w("REST login crashed: " + ex.getMessage());
+            lastLoginError = ex.getMessage() == null ? ex.toString() : ex.getMessage();
+            Logger.w("REST login crashed: " + lastLoginError);
             return false;
         }
+    }
+
+    /** 最近一次 REST 登录失败原因（用于和 RPC 错误合并后给出准确提示）。 */
+    public String getLastLoginError() {
+        return lastLoginError == null ? "" : lastLoginError;
     }
 
     private synchronized void ensureToken() throws FnosRpcException {
@@ -1849,15 +1858,18 @@ public final class FnosRestClient {
             JSONObject response = execute(request);
             String value = extractToken(response);
             if (value.length() == 0) {
+                lastLoginError = "影视 REST 登录未返回 token";
                 Logger.w("REST login no token api=" + api);
                 return false;
             }
             token = value;
             return true;
         } catch (FnosRpcException ex) {
-            Logger.w("REST login failed api=" + api + ": " + ex.getMessage());
+            lastLoginError = ex.getMessage() == null ? "" : ex.getMessage();
+            Logger.w("REST login failed api=" + api + ": " + lastLoginError);
         } catch (Exception ex) {
-            Logger.w("REST login crashed api=" + api + ": " + ex.getMessage());
+            lastLoginError = ex.getMessage() == null ? ex.toString() : ex.getMessage();
+            Logger.w("REST login crashed api=" + api + ": " + lastLoginError);
         }
         return false;
     }

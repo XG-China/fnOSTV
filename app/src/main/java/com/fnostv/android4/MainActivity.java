@@ -506,7 +506,9 @@ public final class MainActivity extends Activity implements RemoteActions, Nativ
                             profile.username, "", ""));
                     return NativeAuthResult.success();
                 }
-                throw rpcError;
+                String rpcMessage = rpcError.getMessage() == null ? "" : rpcError.getMessage();
+                String restError = rest.getLastLoginError();
+                throw new FnosRpcException(restError.length() == 0 ? rpcMessage : rpcMessage + "；" + restError);
             }
         } catch (FnosRpcException ex) {
             sessionStore.clear();
@@ -3164,6 +3166,12 @@ public final class MainActivity extends Activity implements RemoteActions, Nativ
     /** 把服务端晦涩错误码翻译成能照着做的提示。 */
     static String explainLoginError(String message) {
         String text = message == null ? "" : message;
+        if (text.indexOf("Password Incorrect") >= 0 || text.indexOf("code=-15") >= 0) {
+            return "账号或密码不正确，请检查密码大小写，并确认没有用中文输入法输入全角字符（例如全角 ＠）";
+        }
+        if (text.indexOf("HTTP 501") >= 0) {
+            return "服务器地址不完整：请填写带端口的地址（fnOS 默认 5666，例如 192.168.1.100:5666）";
+        }
         if (text.indexOf("131072") >= 0) {
             return "服务器拒绝登录（131072）。多为 fnOS 版本差异，或该账号开启了两步验证/登录保护；"
                     + "请在网页端确认能登录，并在「设置 → 安全性」关闭二次验证后重试。";

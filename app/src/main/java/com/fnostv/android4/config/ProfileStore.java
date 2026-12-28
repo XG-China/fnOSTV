@@ -16,7 +16,19 @@ public final class ProfileStore {
     }
 
     public ServerProfile load() {
-        return ServerProfile.fromJson(preferences.getString(Constants.PROFILE_KEY, ""));
+        String raw = preferences.getString(Constants.PROFILE_KEY, "");
+        ServerProfile profile = ServerProfile.fromJson(raw);
+        // 老配置里可能有全角字符或缺少端口：读到后顺手写回规范化结果，设置页也显示修正后的地址。
+        if (profile.baseUrl.length() > 0) {
+            try {
+                String normalized = profile.toJson().toString();
+                if (!normalized.equals(raw)) {
+                    preferences.edit().putString(Constants.PROFILE_KEY, normalized).commit();
+                }
+            } catch (JSONException ignored) {
+            }
+        }
+        return profile;
     }
 
     public void save(ServerProfile profile) {

@@ -109,11 +109,10 @@ public final class SettingsActivity extends Activity implements SettingsForm.Lis
                         sessionStore.save(new FnosSession(rest.authorizationToken(), "", "rest",
                                 profile.username, "", ""));
                     } else {
-                        error = exception.getMessage() == null ? exception.toString() : exception.getMessage();
-                        if (error.indexOf("131072") >= 0) {
-                            error = "服务器拒绝登录（131072）。多为 fnOS 版本差异，或账号开启了两步验证/登录保护；"
-                                    + "请先在网页端确认能登录，并关闭二次验证后重试。";
-                        }
+                        String rpcMessage = exception.getMessage() == null ? exception.toString() : exception.getMessage();
+                        String restError = rest.getLastLoginError();
+                        String combined = restError.length() == 0 ? rpcMessage : rpcMessage + "；" + restError;
+                        error = MainActivity.explainLoginError(combined);
                     }
                 } catch (Throwable throwable) {
                     error = throwable.toString();
